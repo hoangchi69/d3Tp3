@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<head>
+  <meta charset="utf-8" />
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+    }
+
+    #controls {
+      position: absolute;
+      top: 20px;
+      left: 20px;
+      background: rgba(255, 255, 255, 0.9);
+      padding: 15px;
+      border-radius: 8px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+      z-index: 100;
+    }
+
+    #slider {
+      width: 200px;
+      margin: 10px 0;
+    }
+
+    #annee {
+      font-weight: bold;
+      font-size: 16px;
+      margin-top: 5px;
+    }
+  </style>
+</head>
+
+<body>
+  <!-- Ajout du slider -->
+  <div id="controls">
+    <label for="slider">Année :</label><br />
+    <input id="slider" type="range" value="0" min="0" max="6" step="1" /><br />
+    <span id="annee">2009</span>
+  </div>
+
+  <script>
+    var width = 700,
+      height = 580;
+
+    var svg = d3
+      .select("body")
+      .append("svg")
+      .attr("width", width)
+      .attr("height", height);
+
+    // On rajoute un groupe englobant toute la visualisation pour plus tard
+    var g = svg.append("g");
+
+    // Autres projections : geoMercator, geoNaturalEarth1, ...
+    // https://github.com/d3/d3-geo/blob/master/README.md
+    var projection = d3
+      .geoConicConformal()
+      .center([2.454071, 46.279229])
+      .translate([width / 2, height / 2])
+      .scale(2800);
+
+    // On definie une echelle de couleur
+    // via https://observablehq.com/@d3/color-schemes?collection=@d3/d3-scale-chromatic
+    var color = d3
+      .scaleQuantize()
+      .range(["#edf8e9", "#bae4b3", "#74c476", "#31a354", "#006d2c"]);
+
+    var path = d3.geoPath().projection(projection);
+
+    let anneeChoisie = "2011";
+    let toutesDonnees; // Variable globale pour stocker toutes les données
+    let geoJsonData; // Variable globale pour stocker le GeoJSON
+    let anneesDisponibles = []; // Tableau des années disponibles
+
+    // Tooltip (gardé mais simplifié)
+    var tooltip = d3
+      .select("body")
+      .append("div")
+      .attr("class", "tooltip")
+      .style("position", "absolute")
+      .style("background", "#fff")
+      .style("padding", "8px")
+      .style("border", "1px solid #ddd")
+      .style("border-radius", "4px")
+      .style("pointer-events", "none")
+      .style("opacity", 0)
+      .style("font-size", "12px");
+
+    d3.csv("us-ag-productivity-2004.csv")
+      .then(function (data) {
+        // Filtrer pour ne garder que les DEEE
+        toutesDonnees = data.filter(function (row) {
+          return row.L_TYP_REG_DECHET === "DEEE";
+        });
+
+        // Extraire les années disponibles uniques et les trier
+        anneesDisponibles = Array.from(
+          new Set(toutesDonnees.map((d) => d.ANNEE))
+        ).sort((a, b) => a - b);
+
+        console.log("Années disponibles:", anneesDisponibles);
+
+        // Calculer l'échelle sur TOUTES les données DEEE (toutes années)
+        var tonnages = toutesDonnees.map(function (d) {
+          return parseFloat(d.TONNAGE_T.replace(",", "."));
+        });
+
+        var minTonnage = d3.min(tonnages);
+        var maxTonnage = d3.max(tonnages);
+
+        color.domain([minTonnage, maxTonnage]);
+
+        d3.json("us-states2.json")
+          .then(function (json) {
+            geoJsonData = json; // Stocker le GeoJSON globalement
+
+            // On parcourt les départements du GeoJSON
+            for (var j = 0; j < geoJsonData.features.length; j++) {
+              var departement = geoJsonData.features[j];
+              var codeDept = departement.properties.code;
+
+              // POINT 6: Remplacer find par filter pour obtenir TOUTES les données du département
+              var donneesDept = toutesDonnees.filter(function (row) {
+                return row.C_DEPT === codeDept;
+              });
+
+              // Stocker le tableau complet des données
+              geoJsonData.features[j].properties.toutesDonnees = donneesDept;
+            }
+
+            // Configurer le slider
+            configurerSlider();
+
+            // POINT 7: Appeler drawMap avec la première année disponible
+            drawMap(anneesDisponibles[0] || "2009");
+          })
+          .catch(function (error) {
+            console.error("Erreur:", error);
+          });
+      })
+      .catch(function (error) {
+        console.error("Erreur:", error);
+      });
+
+    // Fonction pour configurer le slider
+    function configurerSlider() {
+      var slider = document.getElementById("slider");
+      var anneeSpan = document.getElementById("annee");
+
+      // Mettre à jour le max du slider selon le nombre d'années
+      slider.max = anneesDisponibles.length - 1;
+
+      // Initialiser l'affichage
+      anneeSpan.textContent = anneesDisponibles[0] || "2009";
+
+      // Ajouter l'événement oninput pour mettre à jour en temps réel
+      slider.oninput = function () {
+        var index = parseInt(this.value);
+        var annee = anneesDisponibles[index];
+
+        // Mettre à jour l'affichage de l'année
+        anneeSpan.textContent = annee;
+
+        // Mettre à jour la carte
+        drawMap(annee);
+      };
+    }
+
+    // POINT 7: Fonction pour dessiner la carte pour une année donnée
+    function drawMap(annee) {
+      anneeChoisie = annee;
+
+      // Mettre à jour les valeurs pour l'année choisie
+      for (var j = 0; j < geoJsonData.features.length; j++) {
+        var donneesDept = geoJsonData.features[j].properties.toutesDonnees;
+
+        // Trouver la valeur pour l'année choisie dans le tableau
+        var donneeAnnee = null;
+        if (donneesDept && donneesDept.length > 0) {
+          donneeAnnee = donneesDept.find(function (row) {
+            return row.ANNEE === anneeChoisie;
+          });
+        }
+
+        if (donneeAnnee) {
+          geoJsonData.features[j].properties.value = parseFloat(
+            donneeAnnee.TONNAGE_T.replace(",", ".")
+          );
+        } else {
+          geoJsonData.features[j].properties.value = null;
+        }
+      }
+
+      // Dessiner la carte
+      var paths = g
+        .selectAll("path")
+        .data(geoJsonData.features)
+        .join("path")
+        .attr("d", path)
+        .style("fill", function (d) {
+          var value = d.properties.value;
+          if (value !== null && value !== undefined) {
+            return color(value);
+          } else {
+            return "#ccc";
+          }
+        })
+        .style("stroke", "#fff")
+        .style("stroke-width", "0.5px");
+
+      // Tooltip simple
+      paths
+        .on("mouseover", function (event, d) {
+          d3.select(this).style("stroke", "#000").style("stroke-width", "2px");
+
+          var tooltipText = d.properties.nom;
+          if (d.properties.value !== null) {
+            tooltipText +=
+              ": " +
+              d.properties.value.toFixed(2) +
+              " tonnes (" +
+              anneeChoisie +
+              ")";
+          } else {
+            tooltipText += ": donnée manquante";
+          }
+
+          tooltip
+            .html(tooltipText)
+            .style("opacity", 1)
+            .style("left", event.pageX + 10 + "px")
+            .style("top", event.pageY - 10 + "px");
+        })
+        .on("mouseout", function () {
+          d3.select(this)
+            .style("stroke", "#fff")
+            .style("stroke-width", "0.5px");
+          tooltip.style("opacity", 0);
+        });
+    }
+  </script>
+</body>
